@@ -19,6 +19,8 @@
   table.kv td { padding:7px 0; border-bottom:1px solid var(--line); vertical-align:top; font-size:14.5px; }
   table.kv td:first-child { color:var(--muted); width:38%; padding-right:10px; }
   table.kv tr:last-child td { border-bottom:0; }
+  table.kv tr.grp td { padding:16px 0 4px; color:var(--accent); font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; }
+  .grp { font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; color:var(--accent); margin:18px 0 2px; }
   .badge { display:inline-block; padding:2px 10px; border-radius:999px; font-size:13px; font-weight:600; }
   .b-baik { background:#dcfce7; color:#166534; } .b-ringan { background:#fef3c7; color:#92400e; }
   .b-berat { background:#fee2e2; color:#991b1b; } .b-perbaikan { background:#dbeafe; color:#1e40af; }
@@ -52,21 +54,14 @@
 <main id="app">Memuat…</main>
 
 <script>
-  /* ============ KONFIGURASI: tempel URL /exec dari deploy Apps Script ============ */
+  /* ============ KONFIGURASI: URL /exec dari deploy Apps Script ============
+     Sudah diisi dengan URL /exec dari pesan Anda sebelumnya. Ganti jika deploy-nya berbeda. */
   const API_URL = 'https://script.google.com/macros/s/AKfycbztbX36NvHQ8cvQZi0PgvsviwsaYbQuYAYyNs2Z2nEn1llQ_TcWlnT83G-HOviBzbCv/exec';
-  /* ================================================================================ */
+  /* ======================================================================== */
 
   const INITIAL_ID = (new URLSearchParams(location.search).get('id') || '').trim().slice(0, 100);
 
-  const LABEL = {
-    kode_inventaris:'Kode inventaris', jenis:'Jenis', merek:'Merek', model:'Model', no_seri:'No. seri',
-    tgl_beli:'Tanggal beli', garansi_sampai:'Garansi sampai', lokasi:'Lokasi', penanggung_jawab:'Penanggung jawab',
-    kondisi:'Kondisi', status:'Status', spesifikasi:'Spesifikasi', foto_url:'Foto', catatan:'Catatan',
-    diperbarui_pada:'Diperbarui pada', diperbarui_oleh:'Diperbarui oleh'
-  };
-  const SHOW = ['jenis','merek','model','no_seri','lokasi','penanggung_jawab','kondisi','status','tgl_beli','garansi_sampai','spesifikasi','foto_url','catatan','diperbarui_pada','diperbarui_oleh'];
-
-  let PIN = null, PENGUBAH = '', OPTIONS = null, ALL = null;
+  let PIN = null, PENGUBAH = '', META = null, LIST = null;
 
   const $ = function (id) { return document.getElementById(id); };
   const esc = function (s) {
@@ -112,7 +107,15 @@
     return Promise.reject(new Error('Fungsi tidak dikenal: ' + fn));
   }
 
-  /* ---------- Tampilan ---------- */
+  /* ---------- Format tampilan ---------- */
+  const BULAN = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+  function fmtDate(s) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || '');
+    return m ? (+m[3]) + ' ' + BULAN[+m[2] - 1] + ' ' + m[1] : (s || '');
+  }
+  function fmtRp(s) {
+    return /^\d+$/.test(s || '') ? 'Rp ' + String(s).replace(/\B(?=(\d{3})+(?!\d))/g, '.') : (s || '');
+  }
   function badge(kondisi) {
     const k = String(kondisi || '').toLowerCase();
     let c = 'b-lain';
@@ -124,6 +127,23 @@
   }
   function setApp(html) { $('app').innerHTML = html; window.scrollTo(0, 0); }
   function updateAdminBtn() { $('btnAdmin').textContent = PIN ? 'Admin ✓' : 'Admin'; }
+  function titleOf(d) { return d.nama_perangkat || [d.kategori, d.merk, d.tipe].filter(Boolean).join(' ') || d.bmn; }
+
+  /** Mengelompokkan kolom menurut f.group, urutan grup = kemunculan pertama. */
+  function groupsOf(fields) {
+    const order = [], map = {};
+    fields.forEach(function (f) {
+      if (!map[f.group]) { map[f.group] = []; order.push(f.group); }
+      map[f.group].push(f);
+    });
+    return order.map(function (g) { return { name: g, fields: map[g] }; });
+  }
+  function showValue(f, v) {
+    if (f.key === 'kondisi') return badge(v);
+    if (f.input === 'date') return esc(fmtDate(v));
+    if (f.input === 'number') return esc(fmtRp(v));
+    return esc(v).replace(/\n/g, '<br>');
+  }
 
   /* ---------- Detail ---------- */
   async function showDetail(id, msg) {
@@ -131,34 +151,42 @@
     try {
       const res = await run('getDevice', id);
       if (!res) {
-        setApp('<div class="card"><div class="title">Perangkat tidak ditemukan</div><p class="muted">Kode: ' + esc(id) +
+        setApp('<div class="card"><div class="title">Perangkat tidak ditemukan</div><p class="muted">BMN: ' + esc(id) +
           '</p><div class="actions"><button class="btn" data-act="list">Lihat daftar</button>' +
           (PIN ? '<button class="btn ghost" data-act="new" data-id="' + esc(id) + '">Tambah perangkat ini</button>' : '') + '</div></div>');
         return;
       }
-      const d = res.data;
+      const d = res.data, fields = res.fields;
+      const label = {};
+      fields.forEach(function (f) { label[f.key] = f.label; });
+
       let rows = '';
-      SHOW.forEach(function (f) {
-        const v = d[f];
-        if (!v && f !== 'kondisi') return;
-        let cell;
-        if (f === 'kondisi') cell = badge(v);
-        else if (f === 'foto_url' && /^https?:\/\//i.test(v)) cell = '<a href="' + esc(v) + '" target="_blank" rel="noopener">Buka foto</a>';
-        else cell = esc(v).replace(/\n/g, '<br>');
-        rows += '<tr><td>' + LABEL[f] + '</td><td>' + cell + '</td></tr>';
+      groupsOf(fields.filter(function (f) { return f.key !== 'bmn' && f.key !== 'nama_perangkat'; })).forEach(function (g) {
+        let part = '';
+        g.fields.forEach(function (f) {
+          const v = d[f.key];
+          if (!v && f.key !== 'kondisi') return;
+          part += '<tr><td>' + esc(f.label) + '</td><td>' + showValue(f, v) + '</td></tr>';
+        });
+        if (part) rows += '<tr class="grp"><td colspan="2">' + esc(g.name) + '</td></tr>' + part;
       });
+
       let hist = res.riwayat.length ? '' : '<div class="muted">Belum ada riwayat.</div>';
       res.riwayat.forEach(function (h) {
-        const ch = h.lama || h.baru ? ' — <b>' + esc(h.field) + '</b>: ' + esc(h.lama || '(kosong)') + ' → ' + esc(h.baru || '(kosong)') : ' — ' + esc(h.field);
+        const nama = label[h.field] || h.field;
+        const ch = h.lama || h.baru
+          ? ' — <b>' + esc(nama) + '</b>: ' + esc(h.lama || '(kosong)') + ' → ' + esc(h.baru || '(kosong)')
+          : ' — ' + esc(nama);
         hist += '<div class="hist"><span class="muted">' + esc(h.waktu) + ' · ' + esc(h.oleh) + '</span>' + ch +
           (h.catatan ? '<div class="muted">' + esc(h.catatan) + '</div>' : '') + '</div>';
       });
+
       setApp(
         (msg ? '<div class="ok">' + esc(msg) + '</div>' : '') +
-        '<div class="card"><div class="code">' + esc(d.kode_inventaris) + '</div>' +
-        '<div class="title">' + esc([d.jenis, d.merek, d.model].filter(Boolean).join(' ') || d.kode_inventaris) + '</div>' +
+        '<div class="card"><div class="code">BMN ' + esc(d.bmn) + '</div>' +
+        '<div class="title">' + esc(titleOf(d)) + '</div>' +
         '<table class="kv">' + rows + '</table>' +
-        '<div class="actions"><button class="btn" data-act="edit" data-id="' + esc(d.kode_inventaris) + '">' +
+        '<div class="actions"><button class="btn" data-act="edit" data-id="' + esc(d.bmn) + '">' +
         (PIN ? 'Edit data' : 'Masuk admin untuk edit') + '</button></div></div>' +
         '<div class="card"><b>Riwayat perubahan</b><div style="margin-top:6px">' + hist + '</div></div>'
       );
@@ -171,23 +199,24 @@
   async function showList() {
     setApp('<div class="card muted">Memuat daftar…</div>');
     try {
-      if (!ALL) ALL = await run('listDevices');
+      if (!LIST) LIST = await run('listDevices');
       setApp(
-        '<div class="filters"><input id="q" placeholder="Cari kode, jenis, merek, lokasi…">' +
-        '<select id="fk" style="max-width:140px"><option value="">Semua kondisi</option><option>Baik</option><option>Rusak Ringan</option><option>Rusak Berat</option><option>Diperbaiki</option></select></div>' +
+        '<div class="filters"><input id="q" placeholder="Cari BMN, nama, merk, lokasi…">' +
+        '<select id="fk" style="max-width:150px"><option value="">Semua kondisi</option>' +
+        LIST.kondisi.map(function (k) { return '<option>' + esc(k) + '</option>'; }).join('') + '</select></div>' +
         (PIN ? '<div class="actions" style="margin:0 0 10px"><button class="btn" data-act="new">+ Tambah perangkat</button></div>' : '') +
         '<div class="card" id="listbox"></div>'
       );
       const draw = function () {
         const q = $('q').value.toLowerCase().trim();
         const fk = $('fk').value;
-        const hit = ALL.filter(function (d) {
+        const hit = LIST.rows.filter(function (d) {
           if (fk && d.kondisi !== fk) return false;
           return !q || Object.keys(d).some(function (k) { return String(d[k]).toLowerCase().indexOf(q) >= 0; });
         });
         $('listbox').innerHTML = hit.length ? hit.slice(0, 300).map(function (d) {
-          return '<div class="row" data-id="' + esc(d.kode_inventaris) + '"><div><div><b>' + esc(d.kode_inventaris) + '</b> · ' +
-            esc([d.jenis, d.merek, d.model].filter(Boolean).join(' ')) + '</div><div class="sub">' + esc(d.lokasi || '-') + ' · ' + esc(d.status || '-') +
+          return '<div class="row" data-id="' + esc(d.bmn) + '"><div><div><b>' + esc(d.bmn) + '</b> · ' + esc(titleOf(d)) +
+            '</div><div class="sub">' + esc([d.lokasi_ruangan, d.status].filter(Boolean).join(' · ') || '-') +
             '</div></div>' + badge(d.kondisi) + '</div>';
         }).join('') + (hit.length > 300 ? '<div class="muted" style="padding:8px">Menampilkan 300 pertama, persempit pencarian.</div>' : '')
           : '<div class="muted">Tidak ada hasil.</div>';
@@ -222,62 +251,74 @@
     $('pin').focus();
   }
 
-  /* ---------- Form tambah / edit ---------- */
+  /* ---------- Form tambah / edit (dibuat dari daftar kolom server) ---------- */
+  function fieldHtml(f, val, isNew, lists) {
+    val = val || '';
+    const v = esc(val);
+    const name = 'data-f="' + f.key + '"';
+    const list = lists[f.key] || [];
+    const lab = '<label>' + esc(f.label) + (f.key === 'bmn' ? ' *' : '') + '</label>';
+    switch (f.input) {
+      case 'select': {
+        const l = list.slice();
+        if (val && l.indexOf(val) < 0) l.push(val);
+        return lab + '<select ' + name + '><option value=""></option>' +
+          l.map(function (x) { return '<option' + (x === val ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('') + '</select>';
+      }
+      case 'combo':
+        return lab + '<input ' + name + ' list="dl-' + f.key + '" autocomplete="off" value="' + v + '">' +
+          '<datalist id="dl-' + f.key + '">' + list.map(function (x) { return '<option value="' + esc(x) + '">'; }).join('') + '</datalist>';
+      case 'date':
+        // nilai lama yang bukan YYYY-MM-DD ditampilkan apa adanya agar tidak terhapus tanpa sengaja
+        return lab + '<input ' + name + ' type="' + (!val || /^\d{4}-\d{2}-\d{2}$/.test(val) ? 'date' : 'text') + '" value="' + v + '">';
+      case 'number':
+        return lab + '<input ' + name + ' type="' + (!val || /^\d+$/.test(val) ? 'number' : 'text') + '" min="0" step="1" inputmode="numeric" value="' + v + '">';
+      case 'textarea':
+        return lab + '<textarea ' + name + '>' + v + '</textarea>';
+      default:
+        return lab + '<input ' + name + ' value="' + v + '"' + (f.key === 'bmn' && !isNew ? ' disabled' : '') + '>';
+    }
+  }
+
   async function showForm(id, isNew) {
     if (!PIN) { showLogin(function () { showForm(id, isNew); }); return; }
     setApp('<div class="card muted">Memuat form…</div>');
     try {
-      if (!OPTIONS) OPTIONS = await run('getOptions');
+      if (!META) META = await run('getOptions');
       let d = {};
       if (!isNew) {
         const res = await run('getDevice', id);
         if (!res) { setApp('<div class="err">Perangkat tidak ditemukan.</div>'); return; }
         d = res.data;
-      } else if (id) { d.kode_inventaris = id; }
+      } else if (id) { d.bmn = id; }
 
-      const opt = function (list, cur) {
-        const l = list.slice();
-        if (cur && l.indexOf(cur) < 0) l.push(cur);
-        return '<option value=""></option>' + l.map(function (x) { return '<option' + (x === cur ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('');
-      };
-      const dl = function (name, list) { return '<datalist id="' + name + '">' + list.map(function (x) { return '<option value="' + esc(x) + '">'; }).join('') + '</datalist>'; };
-      const inp = function (f, type) {
-        return '<label>' + LABEL[f] + '</label><input data-f="' + f + '" type="' + (type || 'text') + '" value="' + esc(d[f] || '') + '">';
-      };
-
-      setApp(
-        '<div class="card"><div class="title">' + (isNew ? 'Tambah perangkat' : 'Edit ' + esc(d.kode_inventaris)) + '</div><div id="ferr"></div>' +
-        '<label>Kode inventaris</label><input data-f="kode_inventaris" value="' + esc(d.kode_inventaris || '') + '"' + (isNew ? '' : ' disabled') + '>' +
-        '<label>Jenis</label><input data-f="jenis" list="dl-jenis" value="' + esc(d.jenis || '') + '">' + dl('dl-jenis', OPTIONS.jenis) +
-        inp('merek') + inp('model') + inp('no_seri') + inp('tgl_beli', 'date') + inp('garansi_sampai', 'date') +
-        '<label>Lokasi</label><input data-f="lokasi" list="dl-lokasi" value="' + esc(d.lokasi || '') + '">' + dl('dl-lokasi', OPTIONS.lokasi) +
-        inp('penanggung_jawab') +
-        '<label>Kondisi</label><select data-f="kondisi">' + opt(OPTIONS.kondisi, d.kondisi) + '</select>' +
-        '<label>Status</label><select data-f="status">' + opt(OPTIONS.status, d.status) + '</select>' +
-        '<label>Spesifikasi</label><textarea data-f="spesifikasi">' + esc(d.spesifikasi || '') + '</textarea>' +
-        inp('foto_url', 'url') +
-        '<label>Catatan</label><textarea data-f="catatan">' + esc(d.catatan || '') + '</textarea>' +
-        '<hr style="border:0;border-top:1px solid var(--line);margin:16px 0 4px">' +
+      let html = '<div class="card"><div class="title">' + (isNew ? 'Tambah perangkat' : 'Edit ' + esc(d.bmn)) + '</div><div id="ferr"></div>';
+      groupsOf(META.fields.filter(function (f) { return f.input !== 'system'; })).forEach(function (g) {
+        html += '<div class="grp">' + esc(g.name) + '</div>' +
+          g.fields.map(function (f) { return fieldHtml(f, d[f.key], isNew, META.lists); }).join('');
+      });
+      html += '<hr style="border:0;border-top:1px solid var(--line);margin:18px 0 4px">' +
         '<label>Nama Anda (pengubah) *</label><input id="pengubah" value="' + esc(PENGUBAH) + '">' +
         '<label>Alasan perubahan (opsional)</label><input id="alasan" placeholder="mis. diservis, dipindah ke ruang B">' +
-        '<div class="actions"><button class="btn" id="save">Simpan</button><button class="btn ghost" id="cancel">Batal</button></div></div>'
-      );
+        '<div class="actions"><button class="btn" id="save">Simpan</button><button class="btn ghost" id="cancel">Batal</button></div></div>';
+      setApp(html);
 
       $('cancel').addEventListener('click', function () { isNew ? showList() : showDetail(id); });
       $('save').addEventListener('click', async function () {
         const data = {};
         document.querySelectorAll('[data-f]').forEach(function (el) { data[el.dataset.f] = el.value; });
-        if (!isNew) data.kode_inventaris = d.kode_inventaris;
+        if (!isNew) data.bmn = d.bmn;
         PENGUBAH = $('pengubah').value.trim();
         $('save').disabled = true;
         try {
           const r = await run('saveDevice', PIN, { data: data, isNew: !!isNew, pengubah: PENGUBAH, alasan: $('alasan').value });
-          ALL = null;
-          showDetail(data.kode_inventaris, r.changed ? 'Tersimpan (' + r.changed + ' perubahan dicatat).' : 'Tidak ada perubahan.');
+          LIST = null;
+          showDetail(data.bmn, r.changed ? 'Tersimpan (' + r.changed + ' perubahan dicatat).' : 'Tidak ada perubahan.');
         } catch (e) {
           if (/PIN/.test(e.message)) { PIN = null; updateAdminBtn(); }
           $('ferr').innerHTML = '<div class="err">' + esc(e.message) + '</div>';
           $('save').disabled = false;
+          $('ferr').scrollIntoView({ block: 'center' });
         }
       });
     } catch (e) {
